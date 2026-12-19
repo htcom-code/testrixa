@@ -90,6 +90,18 @@ jobs:
       - name: test
         run: ctest --test-dir build -C Debug --output-on-failure
 
+  # WebAssembly: emcc + Node, -sMALLOC=mimalloc and dlmalloc. ci/wasm.sh holds
+  # the steps, the same script `make wasm` runs locally. The image is pinned by
+  # digest -- a moving tag would make a pass mean a different toolchain each
+  # time; keep it in step with WASM_IMAGE in the Makefile.
+  wasm:
+    runs-on: ubuntu-latest
+    container: emscripten/emsdk:7.0.5@sha256:b65cf3fb6a6737d45401458342164e1e5a1f20b5917bc4dc6c445bae6a0f10c1
+    steps:
+      - uses: actions/checkout@v7
+      - name: ci/wasm.sh
+        run: ci/wasm.sh
+
   # One always-run job to mark as the required status check. It reports even
   # when `verify` is skipped, so the check never gets stuck, and it fails only
   # when a job actually failed or was cancelled -- `if: always()` on its own
@@ -99,13 +111,13 @@ jobs:
   #
   ci-complete:
     if: always()
-    needs: [verify, windows]
+    needs: [verify, windows, wasm]
     runs-on: ubuntu-latest
     steps:
       - name: gate on upstream results
         run: |
-          echo "verify=${{ needs.verify.result }} windows=${{ needs.windows.result }}"
-          for r in "${{ needs.verify.result }}" "${{ needs.windows.result }}"; do
+          echo "verify=${{ needs.verify.result }} windows=${{ needs.windows.result }} wasm=${{ needs.wasm.result }}"
+          for r in "${{ needs.verify.result }}" "${{ needs.windows.result }}" "${{ needs.wasm.result }}"; do
             case "$r" in
               failure|cancelled)
                 echo "a required job did not pass"

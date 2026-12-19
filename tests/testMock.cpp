@@ -297,6 +297,7 @@ TESTCASE_BASIC(testMock) {
         CHECK_SAME(compute(21), 42);
     } TESTCASE_GROUP_END(A_FUNCTION_POINTER_SEAM_NEEDS_NO_MOCK_CLASS)
 
+#if TRX_HAS_THREADS   // needs real threads; see testThread.cpp for the no-thread contract
     TESTCASE_GROUP_START(A_MOCK_SURVIVES_CONCURRENT_CALLERS) {
         // A test double is exactly the object you hand to concurrent code, so
         // it has to hold its own count. Verified under TSan, which is what
@@ -317,6 +318,7 @@ TESTCASE_BASIC(testMock) {
         CHECK_CALLED_TIMES(clock.nowMock,   1000);
         CHECK_CALLED_TIMES(clock.sleepMock, 1000);
     } TESTCASE_GROUP_END(A_MOCK_SURVIVES_CONCURRENT_CALLERS)
+#endif
 
     TESTCASE_RETURN
 }

@@ -67,7 +67,9 @@ TESTCASE_BASIC(testQuarantine) {
     // compiler has no way to know. Silence only these diagnostics, only here.
 #if defined(__GNUC__) && !defined(__clang__)
 #   pragma GCC diagnostic push
-#   pragma GCC diagnostic ignored "-Wuse-after-free"
+#   if __GNUC__ >= 12   // the warning, and so its name, is new in gcc 12
+#       pragma GCC diagnostic ignored "-Wuse-after-free"
+#   endif
 #endif
 
     TESTCASE_GROUP_START(A_FREED_BLOCK_IS_PAINTED) {

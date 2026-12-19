@@ -27,6 +27,20 @@ TESTCASE_BEGIN(testThread)
 TESTCASE_BASIC(testThread) {
     using namespace testrixa::concurrency;
 
+#if !TRX_HAS_THREADS
+    // No threads in this build (Emscripten without -pthread). The contract
+    // here is that the harness says so and fails, instead of throwing
+    // std::system_error out of the runner or passing with nothing run.
+    TESTCASE_GROUP_START(WITHOUT_THREADS_RUN_REPORTS_UNSUPPORTED) {
+        bool ran = false;
+        const Result result = CONCURRENT(4, [&](int) -> bool { ran = true; return true; });
+
+        CHECK(!ran);
+        CHECK(result.unsupported);
+        CHECK(!result.clean());
+        CHECK(!result.firstError.empty());
+    } TESTCASE_GROUP_END(WITHOUT_THREADS_RUN_REPORTS_UNSUPPORTED)
+#else
     TESTCASE_GROUP_START(EVERY_THREAD_RUNS) {
         std::atomic<int> counter{0};
         const Result result = CONCURRENT(4, [&](int) -> bool {
@@ -116,6 +130,7 @@ TESTCASE_BASIC(testThread) {
         CHECK(true);
         CHECK_SAME(1, 1);
     } TESTCASE_GROUP_END(THE_HARNESS_LEAVES_NO_BINDING_BEHIND)
+#endif // TRX_HAS_THREADS
 
     TESTCASE_RETURN
 }

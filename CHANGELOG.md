@@ -19,6 +19,13 @@ against a baseline at every one.
 
 ### Added
 
+- **WebAssembly.** The suite builds and passes under Emscripten (emcc 7.0.5,
+  Node 24, `-sMALLOC=mimalloc` and `dlmalloc`); `make wasm` and a CI job keep it
+  that way. `TRX_HAS_THREADS` is 0 without `-pthread`, and `concurrency::run`
+  then reports `Result::unsupported` — never clean — instead of letting
+  `std::system_error` escape the runner. mimalloc needs
+  `-Wl,--allow-multiple-definition` because it defines some allocation
+  operators as strong symbols; see the README.
 - **Unit tests and benchmarks.** Test cases register themselves — no `main()` to
   write and no list to keep up to date. Four phases per test case (basic,
   measure, memory, stress), the last two opt-in because both are slow by

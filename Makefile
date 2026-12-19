@@ -36,13 +36,16 @@ INCLUDE_DIR = include
 HEADER_DEST = $(DESTDIR)$(PREFIX)/include
 
 CI_IMAGE  ?= testrixa-ci:1
+# Pinned by digest: a moving tag would make a WASM pass mean a different
+# toolchain each time. Keep in step with .github/workflows/ci.yml.
+WASM_IMAGE ?= emscripten/emsdk:7.0.5@sha256:b65cf3fb6a6737d45401458342164e1e5a1f20b5917bc4dc6c445bae6a0f10c1
 
 # SANITIZER=address|undefined|thread -- propagated to compile *and* link.
 #   make check SANITIZER=address
 SANITIZER ?=
 
 .PHONY: all build test memtest check check-prefix check-namespace example \
-        ci ci-image install uninstall clean help
+        ci ci-image wasm install uninstall clean help
 
 all: build
 
@@ -103,6 +106,11 @@ ci:
 	docker run --rm -e TSAN_SKIP=1 -v "$(CURDIR)":/src:ro -w / $(CI_IMAGE) \
 		bash -c 'cp -a /src/. /work/ && cd /work && ci/run.sh'
 
+# WebAssembly: emcc + Node, mimalloc and dlmalloc. See ci/wasm.sh.
+wasm:
+	docker run --rm -v "$(CURDIR)":/src:ro -w / $(WASM_IMAGE) \
+		bash -c 'cp -a /src /work && cd /work && ci/wasm.sh'
+
 # ---------------------------------------------------------------------------
 # install -- header-only, so this is a copy
 #
@@ -131,5 +139,5 @@ clean:
 	rm -rf build
 
 help:
-	@echo "targets: all build test memtest check install uninstall clean"
+	@echo "targets: all build test memtest check ci wasm install uninstall clean"
 	@echo "vars   : CXX=$(CXX) PREFIX=$(PREFIX) DESTDIR=$(DESTDIR)"
