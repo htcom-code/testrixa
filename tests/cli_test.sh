@@ -227,6 +227,18 @@ expect_rc 0 "--report-junit"
 if [ -s "$report" ]; then ok; else bad "--report-junit -- no file written"; fi
 if grep -q '<testsuites' "$report"; then ok; else bad "--report-junit -- not JUnit XML"; fi
 if grep -q '<testcase ' "$report"; then ok; else bad "--report-junit -- no test cases in report"; fi
+
+# --report-bench: measure results as TSV, one header and a row per measurement.
+bench="${TMPDIR:-/tmp}/testrixa_bench_$$.tsv"
+run -m --report-bench="$bench"
+expect_rc 0 "--report-bench"
+if head -1 "$bench" 2>/dev/null | grep -q '^suite	group	name	median_ns	err_pct'; then ok; else bad "--report-bench -- header missing"; fi
+if [ "$(wc -l < "$bench" 2>/dev/null)" -gt 1 ]; then ok; else bad "--report-bench -- no rows"; fi
+rm -f "$bench"
+
+run --report-bench=
+expect_rc 1 "bare --report-bench= is rejected"
+expect_out 'needs a path' "bare --report-bench= explains itself"
 if grep -q 'classname=' "$report"; then ok; else bad "--report-junit -- no classname attribute"; fi
 rm -f "$report"
 

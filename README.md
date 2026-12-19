@@ -58,12 +58,12 @@ c++ -std=c++17 -I path/to/testrixa/include -o test.out test.cpp && ./test.out
 | Total Test case                                     |       3|       3|       0|
 ----------------------------------------------------------------------------------
 
-[testAdd::MEASURE] format[mm:ss.zzz.µµµ.nnn], [D]Default Loop, [C]Custom Loop
+[testAdd::MEASURE] format[mm:ss.zzz.µµµ.nnn], median per call, Err = median abs deviation, [D]Auto Calls, [C]Forced Calls
 -------------------------------------------------------------------------------------------------
-| Group Name / Description          | Loop|          Average|                       Source| Line|
+| Group Name / Description          |Calls|           Median|    Err|               Source| Line|
 -------------------------------------------------------------------------------------------------
 | how_fast                                                                                      |
-| [D][] { return add(2, 2); }       |  100|00:00.000.000.021|                     test.cpp|   20|
+| [D][] { return add(2, 2); }       |2224K|00:00.000.000.006|  0.03%|             test.cpp|   20|
 |-----------------------------------------------------------------------------------------------|
 | Measure case : 1                                                                              |
 -------------------------------------------------------------------------------------------------
@@ -342,13 +342,14 @@ already returns `bool` whether it meant to or not.
 ./test.out -l                   list test cases
 ./test.out testAdd              one test case
 ./test.out -s                   do not stop at the first failure
-./test.out -d                   detail: average, min, max
-./test.out -t=30                measure loop count
+./test.out -d                   detail: median, error, fastest and slowest epoch
+./test.out -t=30                exactly 30 calls per measurement (default: automatic)
 ./test.out --only=basic,memory  choose phases
 ./test.out --skip=measure       or drop them
 ./test.out --mem                the memory phase
 ./test.out --stress             the stress phase
 ./test.out --report-junit=out.xml
+./test.out --report-bench=bench.tsv   measure results for a script to compare
 ./test.out -h                   everything, including component options
 ```
 
@@ -440,6 +441,13 @@ operator — which the standard allows and the memory suite does — fails with
 the flag, wasm-ld keeps the first definition, which is your object file's, and
 every form reaches the tracker. dlmalloc needs nothing. `make wasm` asserts both
 halves, so it notices when Emscripten fixes this.
+
+`--report-junit` and `--report-bench` write through Emscripten's file system,
+which is in memory by default: link the test executable with
+`-sENVIRONMENT=node -sNODERAWFS=1` for the file to reach the disk. Node's clock
+ticks every 333 ns or so (42 ns on macOS); the measure phase sizes its epochs
+from the measured tick, so automatic measurements stay accurate, and a forced
+count too small for it is marked `<clock`.
 
 An allocation-count baseline belongs to one compiler, standard library and
 optimisation level: the standard lets the compiler drop a `new`/`delete` pair it

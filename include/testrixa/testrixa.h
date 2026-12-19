@@ -157,16 +157,16 @@
  */
 
 #define TRX_CHECK_TIME_OBJECT(func, ins_obj, ...) \
-    INTERNAL_CHECK_TIME_FORCE(#func, m_loop, func, ins_obj, ##__VA_ARGS__)
+    INTERNAL_CHECK_TIME_FORCE(#func, 0, func, ins_obj, ##__VA_ARGS__)
 
 #define TRX_CHECK_TIME_OBJECT_DESC(desc, func, ins_obj, ...) \
-    INTERNAL_CHECK_TIME_FORCE(desc, m_loop, func, ins_obj, ##__VA_ARGS__)
+    INTERNAL_CHECK_TIME_FORCE(desc, 0, func, ins_obj, ##__VA_ARGS__)
 
 #define TRX_CHECK_TIME_FUNCTION_DESC(desc, func, ...) \
-    INTERNAL_CHECK_TIME_FUNCTION_FORCE(desc, m_loop, func, ##__VA_ARGS__)
+    INTERNAL_CHECK_TIME_FUNCTION_FORCE(desc, 0, func, ##__VA_ARGS__)
 
 #define TRX_CHECK_TIME_FUNCTION(func, ...) \
-    INTERNAL_CHECK_TIME_FUNCTION_FORCE(#func, m_loop, func, ##__VA_ARGS__)
+    INTERNAL_CHECK_TIME_FUNCTION_FORCE(#func, 0, func, ##__VA_ARGS__)
 
 #define TRX_CHECK_TIME_FORCE(desc, loop, func, ins_obj, ...) \
     INTERNAL_CHECK_TIME_FORCE(desc, loop, func, ins_obj, ##__VA_ARGS__)

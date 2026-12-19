@@ -186,8 +186,22 @@ That mistake was made here and caught by the CLI regression, not by the suite.
 
 ## Benchmarks
 
-The measure phase times things. It runs a loop (100 iterations by default,
-`-t=N` to change) and reports the average.
+The measure phase times things. Each measurement reports the **median time
+per call** and an **error estimate**, and picks its own call count:
+
+1. The first call is kept out of the result. Cold caches, first allocations
+   and lazy initialisation land there, and its return value is what the macro
+   hands back.
+2. About 1 ms of warm-up, which also prices one call.
+3. 11 epochs, each a batch of calls long enough (at least 1 ms, and at least
+   1000 clock ticks) that reading the clock costs under 0.1% of it.
+4. The result is the median of the epochs' time per call, so an interrupted
+   epoch moves it by one rank rather than by its size. The error is the median
+   absolute percentage deviation from it.
+
+That is 10–20 ms per measurement whatever the function costs. The return value
+of every call after the first goes through a sink, so the compiler cannot drop
+a call whose result nobody reads.
 
 ```cpp
 TESTCASE_MEASURE(testStats) {
@@ -204,7 +218,7 @@ TESTCASE_MEASURE(testStats) {
 | `CHECK_TIME_FUNCTION(fn, args...)` | time a callable |
 | `CHECK_TIME_FUNCTION_DESC(desc, fn, args...)` | …with a label instead of the expression text |
 | `CHECK_TIME_OBJECT(&T::method, obj, args...)` | time a member function |
-| `CHECK_TIME_FUNCTION_FORCE(desc, times, fn, ...)` | override the loop count for this one |
+| `CHECK_TIME_FUNCTION_FORCE(desc, times, fn, ...)` | exactly `times` calls for this one |
 
 Each returns a tuple of `(ok, result)`; `TUPLE_FIRST` and `TUPLE_SECOND` read
 it:
@@ -215,7 +229,19 @@ CHECK(TUPLE_FIRST(r));
 CHECK_SAME(TUPLE_SECOND(r), 2);
 ```
 
-`-d` adds min and max to the report alongside the average.
+`-t=N` on the command line, or a `*_FORCE(desc, N, ...)` macro, makes a
+measurement exactly N calls instead: the first is still kept out (unless N is
+1) and the rest are spread over up to 11 epochs. When an epoch is too short for
+the clock to resolve, the error column says `<clock` rather than a
+reassuringly small number.
+
+`-d` adds the fastest and slowest epoch.
+
+`--report-bench=<path>` writes every measurement as a TSV row: suite, group,
+name, median ns, error %, min and max ns, epochs, calls per epoch, total calls,
+`auto` or `fixed`, file, line, and a note (`clock-limited`). Times keep their
+fractions, so a script can compare a pull request's numbers against main's
+from the same run.
 
 These are **timings, not assertions** — nothing fails because something got
 slower. To fail on a regression, assert on the value yourself.
