@@ -43,6 +43,13 @@
 //  and takes the report with it. Here it is caught, counted as a failure, and
 //  its message reaches the report.
 //
+//  Where there are no threads -- Emscripten built without -pthread, see
+//  TRX_HAS_THREADS in traits.h -- nothing runs: run() returns a Result with
+//  `unsupported` set, which is never clean(), and says so once on stderr. A
+//  concurrency assertion that passed without anything running concurrently
+//  would be a false green, so it fails instead. Guard such groups with
+//  `#if TRX_HAS_THREADS` in code that has to build for those targets.
+//
 
 #ifndef TESTRIXA_THREAD_H
 #define TESTRIXA_THREAD_H
@@ -52,6 +59,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <exception>
+#include <iostream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -78,8 +86,9 @@ struct Result {
     std::size_t failed     = 0;   // bodies that returned false
     std::size_t exceptions = 0;
     std::string firstError;
+    bool        unsupported = false;  // no threads in this build; nothing ran
 
-    bool clean() const { return failed == 0 && exceptions == 0; }
+    bool clean() const { return !unsupported && failed == 0 && exceptions == 0; }
 };
 
 // ---------------------------------------------------------------------------
@@ -121,6 +130,20 @@ inline Result run(TestCase* testCase, std::size_t threads, Body body) {
     result.threads = threads;
     if (threads == 0) return result;
 
+#if !TRX_HAS_THREADS
+    (void)testCase;
+    (void)body;
+    result.unsupported = true;
+    result.firstError  = "threads are not available in this build "
+                         "(Emscripten without -pthread)";
+    static bool warned = false;
+    if (!warned) {
+        warned = true;
+        std::cerr << "testrixa: concurrency::run: " << result.firstError
+                  << "; concurrent checks fail as unsupported" << std::endl;
+    }
+    return result;
+#else
     typedef typename TestCase::ThreadTallyType Tally;
 
     std::vector<Tally>       tallies(threads);
@@ -160,6 +183,7 @@ inline Result run(TestCase* testCase, std::size_t threads, Body body) {
     }
 
     return result;
+#endif // TRX_HAS_THREADS
 }
 
 } // namespace concurrency

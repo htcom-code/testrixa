@@ -399,6 +399,14 @@ The honest list, and the reason in each case.
   under MSVC through CMake, but `ci/run.sh` — the sanitizers, the consumer
   checks, the GNU Makefile — is a POSIX shell script and does not run there.
   Backtraces are addresses without symbols: nothing calls `SymFromAddr` yet.
+- **WebAssembly (Emscripten) has no threads, backtraces or sanitizers here.**
+  Without `-pthread`, `CONCURRENT`/`CHECK_CONCURRENT` run nothing and fail as
+  unsupported, saying so on stderr — a concurrency check that passed with
+  nothing concurrent would be a false green. Guard such groups with
+  `#if TRX_HAS_THREADS`. There is no `<execinfo.h>`, so leak reports carry no
+  origins and say so. TSan does not exist for wasm; ASan under emcc is untested.
+  See [WebAssembly](#webassembly) for the one link flag `-sMALLOC=mimalloc`
+  needs.
 
 ## Requirements
 
@@ -406,14 +414,36 @@ C++17. No dependencies beyond the standard library.
 
 | | Tested |
 |---|---|
-| Compilers | gcc 12, clang 14, MSVC 19.51 — warning-free at `-Wall -Wextra -Werror` / `/W4 /WX` |
-| Platforms | Linux (Debian bookworm), macOS, Windows Server 2025 |
+| Compilers | gcc 12, clang 14, MSVC 19.51, emcc 7.0.5 — warning-free at `-Wall -Wextra -Werror` / `/W4 /WX` |
+| Also checked at C++20 | gcc 11.5 (Amazon Linux 2023), Apple clang 21 |
+| Platforms | Linux (Debian bookworm), macOS, Windows Server 2025, WebAssembly on Node 24 |
 | Sanitizers | ASan, UBSan, TSan — Linux only |
-| Build paths | make and CMake on Linux/macOS; **CMake only on Windows** |
+| Build paths | make and CMake on Linux/macOS; **CMake only on Windows**; make + emcc for WebAssembly |
 
 Leak backtraces need `<execinfo.h>` (glibc, macOS). Without it — musl, and
 Windows — tracking and leak detection still work; only the captured stacks are
 missing, and the leak report says so.
+
+### WebAssembly
+
+Checked with emcc 7.0.5 on Node 24 at `-std=c++20 -O2 -fwasm-exceptions`,
+growable memory, no pthreads, with both `-sMALLOC=mimalloc` and
+`-sMALLOC=dlmalloc`: every phase passes, a failing test exits non-zero through
+`node`, and allocation counts and peaks match between the two allocators and
+from run to run.
+
+**`-sMALLOC=mimalloc` needs `-Wl,--allow-multiple-definition` at link.**
+Emscripten's mimalloc defines twelve of the C++ allocation operators (the
+nothrow and aligned forms) as strong symbols, so any program that replaces every
+operator — which the standard allows and the memory suite does — fails with
+`duplicate symbol: operator delete(void*, std::align_val_t)` and the like. With
+the flag, wasm-ld keeps the first definition, which is your object file's, and
+every form reaches the tracker. dlmalloc needs nothing. `make wasm` asserts both
+halves, so it notices when Emscripten fixes this.
+
+An allocation-count baseline belongs to one compiler, standard library and
+optimisation level: the standard lets the compiler drop a `new`/`delete` pair it
+can see the whole of, and clang does at `-O2` on every target.
 
 ## Building testrixa itself
 
@@ -421,6 +451,7 @@ missing, and the leak report says so.
 make check          # contracts, CLI regression, suite, memory phase, example
 make test           # the suite only
 make ci             # both compilers in Docker, CMake, sanitizers, consumers
+make wasm           # emcc + Node in Docker, mimalloc and dlmalloc
 ```
 
 or with CMake:

@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -44,12 +45,25 @@ inline void escapeValue(std::uintptr_t value) {
 // sanitizers do not stop a run that is deliberately stepping over the line --
 // the alternative is excluding these files from sanitizer builds entirely,
 // which would also exclude the tracker code they exercise.
+//
+// gcc 11 also reports -Warray-bounds and -Wstringop-overflow here, at this
+// line, once the call is inlined into a caller that can see the 8-byte
+// allocation -- so the suppression has to sit around the definition, not only
+// around the callers.
+#if defined(__GNUC__) && !defined(__clang__)
+#   pragma GCC diagnostic push
+#   pragma GCC diagnostic ignored "-Warray-bounds"
+#   pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((no_sanitize("undefined", "address")))
 #endif
 inline void writeOutOfBounds(char* base, std::ptrdiff_t offset, char value) {
     base[offset] = value;
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#   pragma GCC diagnostic pop
+#endif
 
 struct alignas(64) OverAligned {
     char payload[64];
@@ -74,6 +88,38 @@ TESTCASE_BASIC(testLeak) {
         CHECK_SAME(report.leakedBlocks, (std::size_t)0);
         CHECK(report.clean());
     } TESTCASE_GROUP_END(BALANCED_ALLOCATION_LEAKS_NOTHING)
+
+    TESTCASE_GROUP_START(THE_SAME_BODY_COUNTS_THE_SAME_EVERY_TIME) {
+        // Consumers fail CI when a function's allocation count exceeds a
+        // stored baseline, which only works if the count is a property of the
+        // code and not of the run. Containers, strings, nothrow and
+        // over-aligned forms, measured repeatedly: every report has to match.
+        // (The baseline still belongs to one compiler, standard library and
+        // optimisation level -- [expr.new]/10 lets those elide allocations.)
+        auto body = []{
+            std::vector<int> grown;
+            for (int i = 0; i < 1000; ++i) grown.push_back(i);
+            std::vector<std::string> strings(20, std::string(40, 'x'));
+            int* nothrow = new (std::nothrow) int[16];
+            escape(nothrow);
+            delete[] nothrow;
+            OverAligned* wide = new OverAligned;
+            escape(wide);
+            delete wide;
+        };
+        const Report first = inspect(body);
+        bool same = true;
+        for (int run = 0; run < 4; ++run) {
+            const Report again = inspect(body);
+            same = same && again.allocations == first.allocations
+                        && again.frees       == first.frees
+                        && again.peakBytes   == first.peakBytes;
+        }
+
+        CHECK(same);
+        CHECK(first.allocations > 0);
+        CHECK_SAME(first.allocations, first.frees);
+    } TESTCASE_GROUP_END(THE_SAME_BODY_COUNTS_THE_SAME_EVERY_TIME)
 
     TESTCASE_GROUP_START(A_LEAK_IS_COUNTED_AND_SIZED) {
         int* leaked = nullptr;
@@ -170,7 +216,9 @@ TESTCASE_BASIC(testLeak) {
 #   pragma GCC diagnostic push
 #   pragma GCC diagnostic ignored "-Warray-bounds"
 #   pragma GCC diagnostic ignored "-Wstringop-overflow"
-#   pragma GCC diagnostic ignored "-Wuse-after-free"
+#   if __GNUC__ >= 12   // the warning, and so its name, is new in gcc 12
+#       pragma GCC diagnostic ignored "-Wuse-after-free"
+#   endif
 #endif
 
     TESTCASE_GROUP_START(WRITING_PAST_THE_END_IS_CAUGHT) {

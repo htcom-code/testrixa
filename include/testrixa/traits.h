@@ -231,6 +231,24 @@
 #endif
 
 /*
+ Threads
+
+ TRX_HAS_THREADS is 1 when std::thread can actually start a thread. Emscripten
+ without -pthread compiles <thread> fine and then throws std::system_error from
+ the constructor at run time, so the header alone proves nothing. Code that
+ needs a second thread (concurrency::run) checks this and reports itself as
+ unsupported instead of throwing out of the runner. Define it yourself to
+ override the detection.
+ */
+#ifndef TRX_HAS_THREADS
+#   if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#       define TRX_HAS_THREADS 0
+#   else
+#       define TRX_HAS_THREADS 1
+#   endif
+#endif
+
+/*
  constexpr : since c++11 https://en.cppreference.com/w/cpp/language/constexpr.html
  inline    : since c++11 https://en.cppreference.com/w/cpp/language/inline.html
  */
