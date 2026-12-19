@@ -192,14 +192,24 @@ per call** and an **error estimate**, and picks its own call count:
 1. The first call is kept out of the result. Cold caches, first allocations
    and lazy initialisation land there, and its return value is what the macro
    hands back.
-2. About 1 ms of warm-up, which also prices one call.
+2. Warm-up: about 1 ms, which also prices one call, then on until the time
+   per call stops falling (capped at 50 ms). Under Emscripten the minimum is
+   30 ms: V8 runs a function in its baseline compiler first and swaps in
+   optimised code later, and a 1 ms warm-up measured the slow code.
 3. 11 epochs, each a batch of calls long enough (at least 1 ms, and at least
    1000 clock ticks) that reading the clock costs under 0.1% of it.
 4. The result is the median of the epochs' time per call, so an interrupted
    epoch moves it by one rank rather than by its size. The error is the median
    absolute percentage deviation from it.
 
-That is 10–20 ms per measurement whatever the function costs. The return value
+That is 10–20 ms per measurement whatever the function costs (about 45 ms
+under Emscripten).
+
+`Err` is the spread *within* one run. It cannot see what differs *between*
+runs — which core the process landed on, what else the machine was doing — and
+on a busy machine runs can differ by more than `Err` suggests. To compare two
+builds, run them in the same job, alternating, rather than against a number
+recorded somewhere else. The return value
 of every call after the first goes through a sink, so the compiler cannot drop
 a call whose result nobody reads.
 

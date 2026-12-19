@@ -107,11 +107,24 @@
 #ifndef TRX_BENCH_EPOCHS
 #define TRX_BENCH_EPOCHS            11
 #endif
+// Under V8 (Emscripten) a function runs in the baseline compiler for its first
+// 10-30 ms and keeps getting faster after the optimised code arrives; measured
+// with a 1 ms warm-up a cold function read up to 60% slow. 30 ms there brought
+// every measured function within 1% of a warm one. Native code needs 1 ms.
 #ifndef TRX_BENCH_WARMUP_NS
-#define TRX_BENCH_WARMUP_NS         1000000.0
+#   if defined(__EMSCRIPTEN__)
+#       define TRX_BENCH_WARMUP_NS     30000000.0
+#   else
+#       define TRX_BENCH_WARMUP_NS     1000000.0
+#   endif
 #endif
 #ifndef TRX_BENCH_MIN_EPOCH_NS
 #define TRX_BENCH_MIN_EPOCH_NS      1000000.0
+#endif
+// Warm-up continues past TRX_BENCH_WARMUP_NS while the time per call is still
+// falling -- a JIT tier-up on wasm, a frequency ramp -- up to this cap.
+#ifndef TRX_BENCH_WARMUP_MAX_NS
+#define TRX_BENCH_WARMUP_MAX_NS     50000000.0
 #endif
 
 
@@ -1796,8 +1809,12 @@ constexpr bool is_string_comp_v =
     //   1. The first call is timed but kept out of the result: cold caches,
     //      first allocations and lazy initialisation all land there. Its
     //      return value is what the macro hands back.
-    //   2. Warm-up: batches of doubling size until about 1 ms has passed,
-    //      which also estimates the cost of one call.
+    //   2. Warm-up: batches of doubling size until about 1 ms (30 ms under
+    //      Emscripten, for V8's tier-up) has passed,
+    //      which also estimates the cost of one call, then epoch-sized
+    //      batches until the time per call stops falling (two in a row no
+    //      more than 2% faster), capped at 50 ms. That second part is for
+    //      JIT tier-up under wasm and CPU frequency ramps.
     //   3. Epochs: TRX_BENCH_EPOCHS of them, each a batch long enough that
     //      one clock pair is at most 1/1000 of it (at least 1 ms), so clock
     //      overhead and quantisation fall below 0.1%. An epoch that came out
@@ -1936,6 +1953,28 @@ constexpr bool is_string_comp_v =
                 const double floorNs = perCallEstimate > 0.1 ? perCallEstimate : 0.1;
                 iterations = (std::uint64_t)std::ceil(target / floorNs);
                 if (iterations == 0) iterations = 1;
+
+                // Settle: keep warming in epoch-sized batches until two in a
+                // row are no more than 2% faster than the one before. On
+                // native code this ends after a batch or two. Under V8 the
+                // first calls run in the baseline compiler and the optimised
+                // code arrives later; a fixed 1 ms warm-up measured the
+                // baseline code and read a cold function up to 85% slow.
+                double previous = 0.0;
+                int    steady   = 0;
+                while (warmed < TRX_BENCH_WARMUP_MAX_NS && steady < 2) {
+                    const double t = timeBatch(once, iterations);
+                    calls  += iterations;
+                    warmed += t;
+                    const double perCallNow = t / (double)iterations;
+                    if (previous > 0.0 && perCallNow >= previous * 0.98) ++steady;
+                    else steady = 0;
+                    previous = perCallNow;
+                    if (perCallNow > 0.0) {
+                        iterations = (std::uint64_t)std::ceil(target / perCallNow);
+                        if (iterations == 0) iterations = 1;
+                    }
+                }
 
                 int resized = 0;
                 while (perCall.size() < TRX_BENCH_EPOCHS) {
