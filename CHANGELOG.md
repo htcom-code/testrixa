@@ -8,6 +8,8 @@ While the version is `0.x`, the public API may change between minor releases.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-19
+
 First public baseline of **testrixa** — a header-only C++17 testing platform
 covering unit tests, benchmarks, memory and leak checking, stress, concurrency,
 mocks, fixtures and reporting, with no dependencies beyond the standard library.
@@ -112,4 +114,5 @@ because each one is a class of mistake the tests now pin.
 - `mock::Method::resetCalls()` left a `returnsOnce` queue spent, so a second
   phase ran against a mock configured differently from the first.
 
-[Unreleased]: https://github.com/htcom-code/testrixa/commits/main
+[Unreleased]: https://github.com/htcom-code/testrixa/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/htcom-code/testrixa/releases/tag/v0.1.0

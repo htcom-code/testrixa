@@ -210,7 +210,7 @@ include(FetchContent)
 FetchContent_Declare(
     testrixa
     GIT_REPOSITORY https://github.com/htcom-code/testrixa
-    GIT_TAG        main            # pin a tag once releases exist
+    GIT_TAG        v0.1.0
 )
 FetchContent_MakeAvailable(testrixa)
 
