@@ -19,6 +19,16 @@ against a baseline at every one.
 
 ### Added
 
+- **Measure phase: median and error, automatic call counts.** Each
+  measurement keeps the first call out, warms up until the time per call stops
+  falling (at least 1 ms, 30 ms under Emscripten for V8's tier-up), then times
+  11 epochs sized to at least 1 ms and 1000 clock ticks each, and reports the
+  median time per call with its median absolute percentage error. Call results go through a sink.
+  Measuring the same functions in the same binary, it agrees with nanobench
+  within 1%; the old per-call clock pairs and arithmetic mean read 16–24% high.
+  `-t=N` and `*_FORCE(times)` are exactly N calls. The table's `Loop`/`Average`
+  columns are now `Calls`/`Median`/`Err`, and `-d` shows the fastest and slowest
+  epoch. `--report-bench=<path>` writes the results as TSV.
 - **WebAssembly.** The suite builds and passes under Emscripten (emcc 7.0.5,
   Node 24, `-sMALLOC=mimalloc` and `dlmalloc`); `make wasm` and a CI job keep it
   that way. `TRX_HAS_THREADS` is 0 without `-pthread`, and `concurrency::run`

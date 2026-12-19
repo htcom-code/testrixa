@@ -21,7 +21,7 @@ endif
 CPPFLAGS=${CPPLAGS} ${SANFLAGS} ${WARNFLAGS}
 LDFLAGS?=-pthread
 TARGET=testAll.out
-OBJS=testMain.o testTEST.o testOptions.o testMemory.o testLeak.o testCompare.o testShim.o testQuarantine.o testReporter.o testBacktrace.o testFixture.o testStress.o testThread.o testMock.o
+OBJS=testMain.o testTEST.o testOptions.o testMemory.o testLeak.o testCompare.o testShim.o testQuarantine.o testReporter.o testBacktrace.o testFixture.o testStress.o testThread.o testMock.o testBench.o
 INC_DIR=../include
 INCS=-I${INC_DIR}
 
@@ -110,6 +110,9 @@ testThread.o:testThread.cpp $(HDRS)
 
 testMock.o:testMock.cpp $(HDRS)
 	$(CC) -c ${CPPFLAGS} ${MACRO} ${INCS} -o testMock.o testMock.cpp
+
+testBench.o:testBench.cpp $(HDRS)
+	$(CC) -c ${CPPFLAGS} ${MACRO} ${INCS} -o testBench.o testBench.cpp
 
 
 clean:

@@ -22,6 +22,8 @@
 #include <sstream>
 #include <iomanip>
 #include <cstring>
+#include <algorithm>
+#include <cstdint>
 #include <limits.h>
 #include <testrixa/traits.h>
 #include <testrixa/detail/options.hpp>
@@ -94,20 +96,50 @@
 #define TRX_LOG_MEM_COUNT_WIDTH     8
 #define TRX_LOG_MEM_BYTES_WIDTH     11
 
-// loop count
+// loop count -- the call count of a measurement when it is fixed (-t=N or a
+// *_FORCE(times) macro). Without either the count is automatic; see bench.
 #define TRX_MAX_LOOP_COUNT          999999
 #define TRX_DEFAULT_LOOP_COUNT      100
+
+// measure phase (see `namespace bench`): about 1 ms of warm-up and
+// TRX_BENCH_EPOCHS epochs of at least 1 ms each, so 10-20 ms per measurement.
+// Each can be overridden with -D for a build that wants a different trade.
+#ifndef TRX_BENCH_EPOCHS
+#define TRX_BENCH_EPOCHS            11
+#endif
+// Under V8 (Emscripten) a function runs in the baseline compiler for its first
+// 10-30 ms and keeps getting faster after the optimised code arrives; measured
+// with a 1 ms warm-up a cold function read up to 60% slow. 30 ms there brought
+// every measured function within 1% of a warm one. Native code needs 1 ms.
+#ifndef TRX_BENCH_WARMUP_NS
+#   if defined(__EMSCRIPTEN__)
+#       define TRX_BENCH_WARMUP_NS     30000000.0
+#   else
+#       define TRX_BENCH_WARMUP_NS     1000000.0
+#   endif
+#endif
+#ifndef TRX_BENCH_MIN_EPOCH_NS
+#define TRX_BENCH_MIN_EPOCH_NS      1000000.0
+#endif
+// Warm-up continues past TRX_BENCH_WARMUP_NS while the time per call is still
+// falling -- a JIT tier-up on wasm, a frequency ramp -- up to this cap.
+#ifndef TRX_BENCH_WARMUP_MAX_NS
+#define TRX_BENCH_WARMUP_MAX_NS     50000000.0
+#endif
 
 
 // log time width
 #define TRX_LOG_TIME_DESC_WIDTH     35
 #define TRX_LOG_TIME_WIDTH          17
-#define TRX_LOG_TIME_SOURCE         29
+#define TRX_LOG_TIME_SOURCE         21
 #define TRX_LOG_TIME_LINE           5
 #define TRX_LOG_TIME_LOOP_WIDTH     5
+#define TRX_LOG_TIME_ERR_WIDTH      7
 #define TRX_LOG_TIME_LINE_WIDTH     TRX_LOG_TIME_DESC_WIDTH + TRX_LOG_TIME_LOOP_WIDTH + TRX_LOG_TIME_WIDTH * 3 + 6
 
-static_assert((TRX_LOG_TIME_SOURCE + TRX_LOG_TIME_LINE) == TRX_LOG_TIME_WIDTH * 2, "TIME LINE WIDTH MISMATCH");
+// The error column comes out of the source column (default) or the name
+// column (-d), so the table keeps the width every other table is drawn to.
+static_assert((TRX_LOG_TIME_ERR_WIDTH + 1 + TRX_LOG_TIME_SOURCE + 1 + TRX_LOG_TIME_LINE) == TRX_LOG_TIME_WIDTH * 2 + 1, "TIME LINE WIDTH MISMATCH");
 
 
 #define TRX_SIZEOF_POINTER (UINTPTR_MAX / 255 % 255)
@@ -879,11 +911,13 @@ constexpr bool is_string_comp_v =
 #ifndef __cpp_inline_variables
         static TRX_INLINE_VAR bool TestFailStop;
         static TRX_INLINE_VAR bool TestShowDetail;
+        static TRX_INLINE_VAR bool TimesExplicit;   // -t=N given: fixed call count
         static TRX_INLINE_VAR std::string TestCaseSelect;
         static TRX_INLINE_VAR std::string TestFileRoot;
 #else
         static TRX_INLINE_VAR bool TestFailStop = true;
         static TRX_INLINE_VAR bool TestShowDetail = false;
+        static TRX_INLINE_VAR bool TimesExplicit = false;
         static TRX_INLINE_VAR std::string TestCaseSelect = "";
         static TRX_INLINE_VAR std::string TestFileRoot = "";
 #endif
@@ -1157,16 +1191,19 @@ constexpr bool is_string_comp_v =
         void dump_measure_start() {
             std::cout << std::endl;
             std::cout << "[" << TRX_BLUE_BOLD_COLOR << name() <<"::MEASURE" << TRX_RESET_COLOR<<"] ";
-            std::cout << "format[mm:ss.zzz.µµµ.nnn], ";
-            std::cout << TRX_YELLOW_BOLD_COLOR << "[D]" << TRX_RESET_COLOR << "Default Loop, ";
-            std::cout << TRX_RED_BOLD_COLOR    << "[C]" << TRX_RESET_COLOR << "Custom Loop" << std::endl;
+            std::cout << "format[mm:ss.zzz.µµµ.nnn], median per call, Err = median abs deviation, ";
+            std::cout << TRX_YELLOW_BOLD_COLOR << "[D]" << TRX_RESET_COLOR << (TEST::timesExplicit() ? "-t Calls, " : "Auto Calls, ");
+            std::cout << TRX_RED_BOLD_COLOR    << "[C]" << TRX_RESET_COLOR << "Forced Calls" << std::endl;
             dump_line(m_status, true);
 
             std::cout << std::left << std::setfill(' ');
-            std::cout << "|" << std::setw(TRX_LOG_TIME_DESC_WIDTH)  << " Group Name / Description";
+            std::cout << "|" << std::setw(TEST::TestShowDetail ? TRX_LOG_TIME_DESC_WIDTH - (TRX_LOG_TIME_ERR_WIDTH + 1)
+                                                               : TRX_LOG_TIME_DESC_WIDTH)
+                      << " Group Name / Description";
             std::cout << std::right;
-            std::cout << "|" << std::setw(TRX_LOG_TIME_LOOP_WIDTH)  << "Loop";
-            std::cout << "|" << std::setw(TRX_LOG_TIME_WIDTH)       << "Average";
+            std::cout << "|" << std::setw(TRX_LOG_TIME_LOOP_WIDTH)  << "Calls";
+            std::cout << "|" << std::setw(TRX_LOG_TIME_WIDTH)       << "Median";
+            std::cout << "|" << std::setw(TRX_LOG_TIME_ERR_WIDTH)   << "Err";
             if (TEST::TestShowDetail) {
                 std::cout << "|" << std::setw(TRX_LOG_TIME_WIDTH)   << "Minimum";
                 std::cout << "|" << std::setw(TRX_LOG_TIME_WIDTH)   << "Maximum";
@@ -1248,6 +1285,8 @@ constexpr bool is_string_comp_v =
         static std::string RootPath() { return TestFileRoot; }
         static void setTestShowDetail(bool detail) { TestShowDetail = detail;}
         static bool testShowDetail() {return TestShowDetail;}
+        static void setTimesExplicit(bool given) { TimesExplicit = given; }
+        static bool timesExplicit() { return TimesExplicit; }
 
         // Returns 0 when every test case passed.
         //   > 0  number of failed test cases
@@ -1755,82 +1794,346 @@ constexpr bool is_string_comp_v =
 //    bool TEST::is_static = false;
 
 
+    // ------------------------------------------------------------------
+    // bench -- how the measure phase turns calls into one number
+    //
+    // The first version timed every call with its own clock pair and
+    // averaged them. For a function of a few hundred nanoseconds that number
+    // was mostly something else: the clock read itself and its quantisation
+    // (about 42 ns per tick on macOS), the cold first call, and whichever
+    // single call the scheduler interrupted -- one 13 us outlier moves a
+    // 100-sample mean by 5%. Measured against nanobench on real code it read
+    // 10-27% high with 3-6% run-to-run jitter.
+    //
+    // Now, per measurement:
+    //   1. The first call is timed but kept out of the result: cold caches,
+    //      first allocations and lazy initialisation all land there. Its
+    //      return value is what the macro hands back.
+    //   2. Warm-up: batches of doubling size until about 1 ms (30 ms under
+    //      Emscripten, for V8's tier-up) has passed,
+    //      which also estimates the cost of one call, then epoch-sized
+    //      batches until the time per call stops falling (two in a row no
+    //      more than 2% faster), capped at 50 ms. That second part is for
+    //      JIT tier-up under wasm and CPU frequency ramps.
+    //   3. Epochs: TRX_BENCH_EPOCHS of them, each a batch long enough that
+    //      one clock pair is at most 1/1000 of it (at least 1 ms), so clock
+    //      overhead and quantisation fall below 0.1%. An epoch that came out
+    //      far shorter than planned re-sizes the batch and is run again.
+    //   4. The result is the median of the epochs' time per call -- an
+    //      outlier moves a median by one rank, not by its size -- and the
+    //      error is the median absolute percentage deviation from it (MdAPE).
+    //
+    // With -t=N or a *_FORCE(times) macro the call count is exactly N: the
+    // first call is still kept out (unless N is 1), the rest are spread over
+    // up to TRX_BENCH_EPOCHS epochs.
+    //
+    // Each call's result goes through sink(), so the compiler cannot drop a
+    // call whose value nobody reads, and no assignment sits in the timed loop.
+    // ------------------------------------------------------------------
+    namespace bench {
+
+        using Clock = std::chrono::steady_clock;
+
+        // Keeps `value` observable without emitting an instruction for it.
+        template <typename T>
+        inline void sink(const T& value) {
+#if defined(__clang__) || defined(__GNUC__)
+            asm volatile("" : : "r"(&value) : "memory");
+#else
+            static const void* volatile sinkhole;
+            sinkhole = &value;
+#endif
+        }
+
+        inline double nanos(Clock::duration d) {
+            return std::chrono::duration<double, std::nano>(d).count();
+        }
+
+        // Smallest observable step of the clock, measured once per process.
+        inline double clockResolutionNs() {
+            static const double resolution = [] {
+                double best = 1e9;
+                for (int i = 0; i < 32; ++i) {
+                    const Clock::time_point a = Clock::now();
+                    Clock::time_point b = Clock::now();
+                    while (b == a) b = Clock::now();
+                    const double step = nanos(b - a);
+                    if (step < best) best = step;
+                }
+                return best;
+            }();
+            return resolution;
+        }
+
+        struct Stats {
+            double        median        = 0.0;   // ns per call
+            double        errPct        = 0.0;   // MdAPE, percent of median
+            double        min           = 0.0;   // ns per call, fastest epoch
+            double        max           = 0.0;   // ns per call, slowest epoch
+            unsigned      epochs        = 0;
+            std::uint64_t itersPerEpoch = 0;     // last epoch's batch size
+            std::uint64_t calls         = 0;     // every call made, warm-up included
+            bool          fixed         = false; // call count given by -t / FORCE
+            bool          clockLimited  = false; // an epoch was under 100 clock ticks:
+                                                 // the error estimate means little
+        };
+
+        inline Stats summarize(std::vector<double> perCall) {
+            Stats s;
+            if (perCall.empty()) return s;
+            std::sort(perCall.begin(), perCall.end());
+            const std::size_t n = perCall.size();
+            s.min    = perCall.front();
+            s.max    = perCall.back();
+            s.median = (n % 2) ? perCall[n / 2] : (perCall[n / 2 - 1] + perCall[n / 2]) / 2.0;
+            s.epochs = (unsigned)n;
+            if (s.median > 0.0) {
+                std::vector<double> deviation;
+                deviation.reserve(n);
+                for (double v : perCall) deviation.push_back(std::fabs(v - s.median) / s.median);
+                std::sort(deviation.begin(), deviation.end());
+                const double mid = (n % 2) ? deviation[n / 2]
+                                           : (deviation[n / 2 - 1] + deviation[n / 2]) / 2.0;
+                s.errPct = mid * 100.0;
+            }
+            return s;
+        }
+
+        // Times `iterations` calls of `once` with one clock pair.
+        // Under 100 ticks an epoch is mostly quantisation, and its spread says
+        // more about the clock than about the code.
+        inline bool clockLimited(double epochNs) {
+            return epochNs < clockResolutionNs() * 100.0;
+        }
+
+        template <typename Once>
+        inline double timeBatch(Once& once, std::uint64_t iterations) {
+            const Clock::time_point start = Clock::now();
+            for (std::uint64_t i = 0; i < iterations; ++i) once();
+            return nanos(Clock::now() - start);
+        }
+
+        // `once` makes one call. The first call has already been made by the
+        // caller, which passes how long it took; `totalCalls` counts it.
+        template <typename Once>
+        inline Stats run(Once&& once, bool fixed, std::uint64_t totalCalls, double firstNs) {
+            std::vector<double> perCall;
+            std::uint64_t calls = 1;
+            std::uint64_t iterations = 1;
+            bool limited = false;
+
+            if (fixed) {
+                if (totalCalls <= 1) {
+                    perCall.push_back(firstNs);       // nothing else to go on
+                    limited = clockLimited(firstNs);
+                } else {
+                    const std::uint64_t rest   = totalCalls - 1;
+                    const std::uint64_t epochs = rest < TRX_BENCH_EPOCHS ? rest : TRX_BENCH_EPOCHS;
+                    for (std::uint64_t e = 0; e < epochs; ++e) {
+                        iterations = rest / epochs + (e < rest % epochs ? 1 : 0);
+                        const double t = timeBatch(once, iterations);
+                        if (clockLimited(t)) limited = true;
+                        perCall.push_back(t / (double)iterations);
+                        calls += iterations;
+                    }
+                }
+            } else {
+                // Warm-up, doubling the batch, which also prices one call.
+                double perCallEstimate = firstNs;
+                double warmed = firstNs;
+                for (std::uint64_t batch = 1; warmed < TRX_BENCH_WARMUP_NS; batch *= 2) {
+                    const double t = timeBatch(once, batch);
+                    calls  += batch;
+                    warmed += t;
+                    perCallEstimate = t / (double)batch;
+                }
+
+                const double target = std::max((double)TRX_BENCH_MIN_EPOCH_NS,
+                                               clockResolutionNs() * 1000.0);
+                const double floorNs = perCallEstimate > 0.1 ? perCallEstimate : 0.1;
+                iterations = (std::uint64_t)std::ceil(target / floorNs);
+                if (iterations == 0) iterations = 1;
+
+                // Settle: keep warming in epoch-sized batches until two in a
+                // row are no more than 2% faster than the one before. On
+                // native code this ends after a batch or two. Under V8 the
+                // first calls run in the baseline compiler and the optimised
+                // code arrives later; a fixed 1 ms warm-up measured the
+                // baseline code and read a cold function up to 85% slow.
+                double previous = 0.0;
+                int    steady   = 0;
+                while (warmed < TRX_BENCH_WARMUP_MAX_NS && steady < 2) {
+                    const double t = timeBatch(once, iterations);
+                    calls  += iterations;
+                    warmed += t;
+                    const double perCallNow = t / (double)iterations;
+                    if (previous > 0.0 && perCallNow >= previous * 0.98) ++steady;
+                    else steady = 0;
+                    previous = perCallNow;
+                    if (perCallNow > 0.0) {
+                        iterations = (std::uint64_t)std::ceil(target / perCallNow);
+                        if (iterations == 0) iterations = 1;
+                    }
+                }
+
+                int resized = 0;
+                while (perCall.size() < TRX_BENCH_EPOCHS) {
+                    const double t = timeBatch(once, iterations);
+                    calls += iterations;
+                    if (t < target / 2 && resized < 8) {
+                        // The estimate was too high (a slow warm-up); this
+                        // epoch is too short to trust. Re-size and run again.
+                        const double perCallNow = (t > 0 ? t : 1.0) / (double)iterations;
+                        iterations = (std::uint64_t)std::ceil(target / perCallNow);
+                        if (iterations == 0) iterations = 1;
+                        ++resized;
+                        continue;
+                    }
+                    if (clockLimited(t)) limited = true;   // only on a very coarse clock
+                    perCall.push_back(t / (double)iterations);
+                }
+            }
+
+            Stats s = summarize(perCall);
+            s.itersPerEpoch = iterations;
+            s.calls         = calls;
+            s.fixed         = fixed;
+            s.clockLimited  = limited;
+            return s;
+        }
+
+        // One finished measurement, for --report-bench.
+        struct Record {
+            std::string suite;
+            std::string group;
+            std::string name;
+            std::string file;
+            unsigned    line = 0;
+            Stats       stats;
+        };
+
+        class Records {
+        public:
+            static std::vector<Record>& all() {
+                static std::vector<Record> records;
+                return records;
+            }
+
+            static void add(const Record& record) { all().push_back(record); }
+
+            // A tab or newline in a name would shift every later column.
+            static std::string cell(const std::string& text) {
+                std::string out(text);
+                for (char& c : out) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+                return out;
+            }
+
+            // TSV, one row per measurement, in the order they ran. Times are
+            // ns per call with fractions, so sub-nanosecond functions still
+            // compare.
+            static bool writeTsv(const std::string& path) {
+                std::ofstream out(path.c_str());
+                if (!out) return false;
+                out << "suite\tgroup\tname\tmedian_ns\terr_pct\tmin_ns\tmax_ns"
+                       "\tepochs\titers_per_epoch\tcalls\tmode\tfile\tline\tnote\n";
+                out << std::fixed;
+                for (const Record& r : all()) {
+                    out << cell(r.suite) << '\t' << cell(r.group) << '\t' << cell(r.name) << '\t'
+                        << std::setprecision(3) << r.stats.median << '\t'
+                        << std::setprecision(2) << r.stats.errPct << '\t'
+                        << std::setprecision(3) << r.stats.min << '\t' << r.stats.max << '\t'
+                        << r.stats.epochs << '\t' << r.stats.itersPerEpoch << '\t'
+                        << r.stats.calls << '\t' << (r.stats.fixed ? "fixed" : "auto") << '\t'
+                        << cell(r.file) << '\t' << r.line << '\t'
+                        << (r.stats.clockLimited ? "clock-limited" : "") << '\n';
+                }
+                return (bool)out;
+            }
+        };
+
+    } // namespace bench
+
+
     class BasicMeasure {
     private:
         GroupInfo *m_info;        // GroupInfo.
-        unsigned m_loop;
-        bool m_loopCustom;
-        uint64_t m_nano;
-        uint64_t m_min;
-        uint64_t m_max;
-        bool m_first;
+        unsigned m_loop;          // the call count when fixed
+        bool m_loopCustom;        // a *_FORCE(times) macro asked for it
+        bool m_fixed;             // the call count is m_loop, not automatic
+        bench::Stats m_stats;
     public: //construct destructor method
-        BasicMeasure(unsigned loop, bool loop_custom, GroupInfo *group)
-        :m_info(group), m_loop(loop), m_loopCustom(loop_custom), m_nano(0), m_min(0), m_max(0), m_first(true) {}
+        BasicMeasure(unsigned loop, bool loop_custom, GroupInfo *group, bool fixed = false)
+        :m_info(group), m_loop(loop), m_loopCustom(loop_custom), m_fixed(fixed || loop_custom) {}
 
         virtual ~BasicMeasure(){};
-        
-    public:
-        void testDone(std::chrono::duration<double> elaspedTime) {
-            uint64_t val = std::chrono::duration_cast<std::chrono::nanoseconds>(elaspedTime).count();
-            
-            if (m_first) {
-                m_min = val;
-                m_max = val;
-                m_nano = val;
-                m_first = false;
-            } else {
-                if (val < m_min) m_min = val;
-                if (val > m_max) m_max = val;
-                m_nano += val;
-            }
-        }
-        
-        unsigned loopcount() { return m_loop; }
-        
-        GroupInfo *info() { return m_info;}
-            
-        void log_time_result() {
-            uint64_t nano=m_nano;
-            bool detail = TEST::testShowDetail();
 
-            if (m_nano >0) { nano = (uint64_t)std::llround((double)m_nano / m_loop); }
+    public:
+        unsigned loopcount() { return m_loop; }
+        bool fixedCount() const { return m_fixed; }
+
+        GroupInfo *info() { return m_info;}
+
+        static std::string callsLabel(std::uint64_t calls) {
+            std::string label(std::to_string(calls));
+            if (label.length() > TRX_LOG_TIME_LOOP_WIDTH) label = std::to_string(calls / 1000) + "K";
+            if (label.length() > TRX_LOG_TIME_LOOP_WIDTH) label = std::to_string(calls / 1000000) + "M";
+            return label;
+        }
+
+        static std::string errLabel(double pct) {
+            if (pct >= 999.5) return ">999%";
+            std::ostringstream ss;
+            ss << std::fixed << std::setprecision(pct < 10.0 ? 2 : 1) << pct << "%";
+            return ss.str();
+        }
+
+        void finish(const bench::Stats& stats, const std::string& suite) {
+            m_stats = stats;
+            bench::Record record;
+            record.suite = suite;
+            record.group = m_info ? m_info->name_str() : std::string();
+            record.name  = name();
+            record.file  = filename();
+            record.line  = line();
+            record.stats = stats;
+            bench::Records::add(record);
+            log_time_result();
+        }
+
+        void log_time_result() {
+            const bool detail = TEST::testShowDetail();
+            // -d trades the source columns for min and max, and the name
+            // column gives up the room the error column takes.
+            const int descWidth = detail ? TRX_LOG_TIME_DESC_WIDTH - (TRX_LOG_TIME_ERR_WIDTH + 1)
+                                         : TRX_LOG_TIME_DESC_WIDTH;
 
             TimeResults m_times;
-            m_times.setNano(nano);
-            
+            m_times.setNano((uint64_t)std::llround(m_stats.median));
+
             std::string fname(name());
-            if (fname.length()>=TRX_LOG_TIME_DESC_WIDTH-4) {
-                fname = fname.substr(0, TRX_LOG_TIME_DESC_WIDTH - 8).append("...");
+            if ((int)fname.length() >= descWidth - 4) {
+                fname = fname.substr(0, descWidth - 8).append("...");
             }
-            
-            std::string sloop(std::to_string(m_loop));
-            if (sloop.length() > TRX_LOG_TIME_LOOP_WIDTH) {
-                sloop = std::to_string(m_loop/1000);
-                sloop.append("K");
-                
-            }
-            
-            
+
             std::stringstream ss;
             ss << std::setfill(' ') << std::left;
             ss << "| " << (m_loopCustom?TRX_RED_BOLD_COLOR:TRX_YELLOW_BOLD_COLOR) << (m_loopCustom?"[C]":"[D]") << TRX_RESET_COLOR;
-            ss << TRX_BLUE_BOLD_COLOR << std::setw(TRX_LOG_TIME_DESC_WIDTH-4) << std::left << fname << TRX_RESET_COLOR; // function name or desc print
-            
+            ss << TRX_BLUE_BOLD_COLOR << std::setw(descWidth-4) << std::left << fname << TRX_RESET_COLOR; // function name or desc print
+
             ss << std::right;
-            ss << "|" << std::setw(TRX_LOG_TIME_LOOP_WIDTH) << sloop;
+            ss << "|" << std::setw(TRX_LOG_TIME_LOOP_WIDTH) << callsLabel(m_stats.calls);
             ss << std::left;
-            
-            // average
+
+            // median, then its error
             ss << "|" << TRX_CYAN_BOLD_COLOR << m_times << TRX_RESET_COLOR;
+            ss << "|" << std::setfill(' ') << std::right << std::setw(TRX_LOG_TIME_ERR_WIDTH)
+               << (m_stats.clockLimited ? std::string("<clock") : errLabel(m_stats.errPct)) << std::left;
 
             if (detail) {
-                // minimum
-                m_times.setNano(m_min);
+                m_times.setNano((uint64_t)std::llround(m_stats.min));
                 ss << "|" << TRX_CYAN_BOLD_COLOR << m_times << TRX_RESET_COLOR;
 
-                // maximum
-                m_times.setNano(m_max);
+                m_times.setNano((uint64_t)std::llround(m_stats.max));
                 ss << "|" << TRX_CYAN_BOLD_COLOR << m_times << TRX_RESET_COLOR;
             } else {
                 // Not `fname` again: that name already holds the description
@@ -1841,18 +2144,18 @@ constexpr bool is_string_comp_v =
                 if (source.length() > TRX_LOG_TIME_SOURCE) {
                     source = source.substr(0, TRX_LOG_TIME_SOURCE - 3).append("...");
                 }
-                
+
                 // file name
                 ss << std::setfill(' ');
                 ss << "|" << TRX_CYAN_BOLD_COLOR;
-                ss << std::setw(TRX_LOG_TIME_SOURCE) << source << TRX_RESET_COLOR;
-                
+                ss << std::right << std::setw(TRX_LOG_TIME_SOURCE) << source << TRX_RESET_COLOR;
+
                 // line nomber
                 ss << "|" << TRX_CYAN_BOLD_COLOR;
                 ss << std::right << std::setw(TRX_LOG_TIME_LINE) << line() << TRX_RESET_COLOR;
             }
             ss <<"|" << std::endl;
-            
+
             if (m_info) {
                 m_info->add_log(ss.str());
             } else {
@@ -1864,27 +2167,10 @@ constexpr bool is_string_comp_v =
         virtual const char *name()=0;
         virtual const char *filename()=0;
         virtual unsigned line()=0;
-        
+
         friend class TimeTest;
     };
 
-
-    class BenchmarkMeasure {
-    private: //member variable
-        void *m_tool;
-        HighResClock m_start;
-    public:
-        BenchmarkMeasure(void *tool)
-        :m_tool(tool), m_start(std::chrono::high_resolution_clock::now()) {}
-        
-        
-        virtual ~BenchmarkMeasure() {
-            HighResClock stop = std::chrono::high_resolution_clock::now();
-            if (m_tool) {
-                static_cast<BasicMeasure *>(m_tool)->testDone(stop-m_start);
-            }
-        }
-    };
 
     class TimeTest : public BasicMeasure {
     private:
@@ -1892,11 +2178,13 @@ constexpr bool is_string_comp_v =
         std::string m_desc;         // description
         std::string m_fstring;      // filename string
         unsigned m_lineno;          // line number
+        std::string m_suite;        // test case name, for --report-bench
     public:
         TimeTest(unsigned index, GroupInfo *info, unsigned loopCount, std::string desc ="",
-                 std::string methodName="", const char *filename="-", unsigned line=0, bool loop_custom=false)
-        :BasicMeasure(loopCount, loop_custom, info), m_index(index), m_desc(methodName),
-            m_fstring(filename), m_lineno(line)
+                 std::string methodName="", const char *filename="-", unsigned line=0, bool loop_custom=false,
+                 bool fixed=false, std::string suite="")
+        :BasicMeasure(loopCount, loop_custom, info, fixed), m_index(index), m_desc(methodName),
+            m_fstring(filename), m_lineno(line), m_suite(suite)
         {
             if (methodName.substr(0,1) == "&") {
                 m_desc = methodName.substr(1, methodName.length()-1);
@@ -1915,150 +2203,110 @@ constexpr bool is_string_comp_v =
             return m_index;
         }
 
+    private:
+        // Every measure() overload below reduces to one of these two. The
+        // first call's value is what the macro returns; every later call's
+        // value goes through bench::sink and is dropped.
+        template <typename R, typename Call>
+        R runValue(Call&& call) {
+            const bench::Clock::time_point start = bench::Clock::now();
+            R first = call();
+            const double firstNs = bench::nanos(bench::Clock::now() - start);
+            finish(bench::run([&] { bench::sink(call()); }, fixedCount(), loopcount(), firstNs), m_suite);
+            return first;
+        }
+
+        template <typename Call>
+        void runVoid(Call&& call) {
+            const bench::Clock::time_point start = bench::Clock::now();
+            call();
+            const double firstNs = bench::nanos(bench::Clock::now() - start);
+            finish(bench::run([&] { call(); }, fixedCount(), loopcount(), firstNs), m_suite);
+        }
+
     public: //measure methods
         //non void return memeber function
         template<typename R, class C, typename... Args>
         typename std::enable_if<!std::is_same_v<R, void>, std::tuple<bool, R>>::type /*return type*/
         measure(R (C::*fn)(Args...), C& obj, Args&&... args) {
-            //remove const because const must defined inialized value.
-            typename std::remove_const<R>::type ret;
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                ret = (obj.*fn)(std::forward<Args>(args)...);
-            }
-            
-            log_time_result();
-            return std::make_tuple(true, ret);
+            return std::tuple<bool, R>(true, runValue<typename std::remove_const<R>::type>(
+                [&]() -> R { return (obj.*fn)(std::forward<Args>(args)...); }));
         }
 
         template<typename R, class C, typename... Args>
         typename std::enable_if<!std::is_same_v<R, void>, std::tuple<bool, R>>::type /*return type*/
         measure(R (C::*fn)(Args...) const, C& obj, Args&&... args) {
-            //remove const because const must defined inialized value.
-            typename std::remove_const<R>::type ret;
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                ret = (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
-            return std::make_tuple(true, ret);
+            return std::tuple<bool, R>(true, runValue<typename std::remove_const<R>::type>(
+                [&]() -> R { return (obj.*fn)(std::forward<Args>(args)...); }));
         }
 
         template<typename R, class C, typename... Args>
         typename std::enable_if<!std::is_same_v<R, void>, std::tuple<bool, R>>::type /*return type*/
         measure(R (C::*fn)(Args...) const noexcept, C& obj, Args&&... args) {
-            //remove const because const must defined inialized value.
-            typename std::remove_const<R>::type ret;
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                ret = (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
-            return std::make_tuple(true, ret);
+            return std::tuple<bool, R>(true, runValue<typename std::remove_const<R>::type>(
+                [&]() -> R { return (obj.*fn)(std::forward<Args>(args)...); }));
         }
 
         template<typename R, class C, typename... Args>
         typename std::enable_if<!std::is_same_v<R, void>, std::tuple<bool, R>>::type /*return type*/
         measure(R (C::*fn)(Args...) noexcept, C& obj, Args&&... args) {
-            //remove const because const must defined inialized value.
-            typename std::remove_const<R>::type ret;
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                ret = (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
-            return std::make_tuple(true, ret);
+            return std::tuple<bool, R>(true, runValue<typename std::remove_const<R>::type>(
+                [&]() -> R { return (obj.*fn)(std::forward<Args>(args)...); }));
         }
-        
+
         template<typename R, class C, typename... Args>
         typename std::enable_if<!std::is_same_v<R, void>, std::tuple<bool, R>>::type /*return type*/
         measure(R (C::*fn)(Args...) volatile, C& obj, Args&&... args) {
-            //remove const because const must defined inialized value.
-            typename std::remove_const<R>::type ret;
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                ret = (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
-            return std::make_tuple(true, ret);
+            return std::tuple<bool, R>(true, runValue<typename std::remove_const<R>::type>(
+                [&]() -> R { return (obj.*fn)(std::forward<Args>(args)...); }));
         }
 
         template<typename R, class C, typename... Args>
-        typename std::enable_if<!std::is_same_v<R, void>, std::tuple<bool, R>>::type
+        typename std::enable_if<!std::is_same_v<R, void>, std::tuple<bool, R>>::type /*return type*/
         measure(R (C::*fn)(Args...) volatile const, C& obj, Args&&... args) {
-            typename std::remove_const<R>::type ret;
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                ret = (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
-            return std::make_tuple(true, ret);
+            return std::tuple<bool, R>(true, runValue<typename std::remove_const<R>::type>(
+                [&]() -> R { return (obj.*fn)(std::forward<Args>(args)...); }));
         }
 
-        
-        //void return memeber function
+        //void return member function
         template<class C, typename... Args>
         std::tuple<bool> measure(void (C::*fn)(Args...), C& obj, Args&&... args) {
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
+            runVoid([&] { (obj.*fn)(std::forward<Args>(args)...); });
             return std::make_tuple(true);
         }
 
         template<class C, typename... Args>
         std::tuple<bool> measure(void (C::*fn)(Args...) const, C& obj, Args&&... args) {
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);                        //do not move this code.
-                (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
+            runVoid([&] { (obj.*fn)(std::forward<Args>(args)...); });
             return std::make_tuple(true);
         }
 
         template<class C, typename... Args>
         std::tuple<bool> measure(void (C::*fn)(Args...) const noexcept, C& obj, Args&&... args) {
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);                        //do not move this code.
-                (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
+            runVoid([&] { (obj.*fn)(std::forward<Args>(args)...); });
             return std::make_tuple(true);
         }
 
         template<class C, typename... Args>
         std::tuple<bool> measure(void (C::*fn)(Args...) noexcept, C& obj, Args&&... args) {
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);                        //do not move this code.
-                (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
+            runVoid([&] { (obj.*fn)(std::forward<Args>(args)...); });
             return std::make_tuple(true);
         }
 
         template<class C, typename... Args>
         std::tuple<bool> measure(void (C::*fn)(Args...) volatile, C& obj, Args&&... args) {
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
+            runVoid([&] { (obj.*fn)(std::forward<Args>(args)...); });
             return std::make_tuple(true);
         }
 
         template<class C, typename... Args>
         std::tuple<bool> measure(void (C::*fn)(Args...) volatile const, C& obj, Args&&... args) {
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                (obj.*fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
+            runVoid([&] { (obj.*fn)(std::forward<Args>(args)...); });
             return std::make_tuple(true);
         }
-        
+
+        //non void return function, lambda, bind
         template<typename Fn, typename... Args>
-//#if TRX_CPP_VER < 201703L
 #ifndef __cpp_lib_is_invocable //result_of deprecated 2017 invoke_of 2017 higher
         typename std::enable_if<!std::is_void<typename std::result_of<Fn&&(Args...)>::type>::value,
         std::tuple<bool, typename std::result_of<Fn&&(Args...)>::type>>::type
@@ -2067,19 +2315,16 @@ constexpr bool is_string_comp_v =
         std::tuple<bool, typename std::invoke_result<Fn&&, Args&&...>::type>>::type
 #endif
         measure(Fn&& fn, Args&&... args) {
-#if TRX_CPP_VER < 201700L
-            typename std::remove_const<typename std::result_of<Fn&&(Args...)>::type>::type ret;
+#ifndef __cpp_lib_is_invocable
+            typedef typename std::result_of<Fn&&(Args...)>::type R;
 #else
-            typename std::remove_const<typename std::invoke_result<Fn&&, Args...>::type>::type ret;
+            typedef typename std::invoke_result<Fn&&, Args&&...>::type R;
 #endif
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                ret = std::forward<Fn>(fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
-            return std::make_tuple(true, ret);
+            return std::tuple<bool, R>(true, runValue<typename std::remove_const<R>::type>(
+                [&]() -> R { return std::forward<Fn>(fn)(std::forward<Args>(args)...); }));
         }
 
+        //void return function, lambda, bind
         template<typename Fn, typename... Args>
 #ifndef __cpp_lib_is_invocable
         typename std::enable_if<std::is_void<typename std::result_of<Fn&&(Args...)>::type>::value,
@@ -2089,11 +2334,7 @@ constexpr bool is_string_comp_v =
             std::tuple<bool> >::type
 #endif
         measure(Fn&& fn, Args&&... args) {
-            for (unsigned loop=0; loop<loopcount(); loop++) {
-                BenchmarkMeasure time(this);
-                std::forward<Fn>(fn)(std::forward<Args>(args)...);
-            }
-            log_time_result();
+            runVoid([&] { std::forward<Fn>(fn)(std::forward<Args>(args)...); });
             return std::make_tuple(true);
         }
     };
@@ -2184,11 +2425,15 @@ do {                                                                            
 
 
 // basic time measure
+// `times` 0 means "not forced": the count is automatic, or -t=N when given.
+// Anything else is a *_FORCE(times) macro and is exactly that many calls.
 #define INTERNAL_CHECK_TIME_FORCE(desc, times, func, ins_obj, ...) \
-    TimeTest(add_measure_count(), info(), times, desc, #func, __FILE_NAME__, __LINE__, m_loop != (unsigned)times).measure(func, ins_obj, ##__VA_ARGS__)
+    TimeTest(add_measure_count(), info(), (unsigned)(times) ? (unsigned)(times) : m_loop, desc, #func, \
+             __FILE_NAME__, __LINE__, (unsigned)(times) != 0, TEST::timesExplicit(), name()).measure(func, ins_obj, ##__VA_ARGS__)
 
 #define INTERNAL_CHECK_TIME_FUNCTION_FORCE(desc, times, func, ...) \
-    TimeTest(add_measure_count(), info(), times, desc, #func, __FILE_NAME__, __LINE__, m_loop != (unsigned)times).measure(func, ##__VA_ARGS__)
+    TimeTest(add_measure_count(), info(), (unsigned)(times) ? (unsigned)(times) : m_loop, desc, #func, \
+             __FILE_NAME__, __LINE__, (unsigned)(times) != 0, TEST::timesExplicit(), name()).measure(func, ##__VA_ARGS__)
 
 
 TRX_END_NAMESPACE
@@ -2204,7 +2449,7 @@ void Usage(std::string &pname) {
     std::cout << "  " << pname << " -l[--list]    -- Test case list" << std::endl;
     std::cout << "  " << pname << " -h[--help]    -- Help command" << std::endl;
     std::cout << "  " << pname << " -s[--no_stop] -- Test don't stop on occure fail (default off)" << std::endl;
-    std::cout << "  " << pname << " -t[--times]=N -- Test time measure is " << TRX_DEFAULT_LOOP_COUNT << " times (Range 1 ~ " << TRX_MAX_LOOP_COUNT << ")" << std::endl;
+    std::cout << "  " << pname << " -t[--times]=N -- Measure with exactly N calls each (Range 1 ~ " << TRX_MAX_LOOP_COUNT << "); default: automatic" << std::endl;
     std::cout << "  " << pname << " -d[--detail]  -- More defail information" << std::endl;
     std::cout << "  " << pname << " -b[--basic]   -- Only Basic test (default off)" << std::endl;
     std::cout << "  " << pname << " -m[--measure] -- Only Measure test (default off)" << std::endl;
@@ -2213,6 +2458,7 @@ void Usage(std::string &pname) {
     std::cout << "  " << pname << " --only=<phases> -- Run only these phases (basic,measure,memory)" << std::endl;
     std::cout << "  " << pname << " --skip=<phases> -- Skip these phases" << std::endl;
     std::cout << "  " << pname << " --report-junit=<path> -- Write JUnit XML for CI" << std::endl;
+    std::cout << "  " << pname << " --report-bench=<path> -- Write measure results as TSV (median ns, error %)" << std::endl;
 
     // Whatever registered itself. Components own their own help text; main()
     // does not know their names.
@@ -2220,12 +2466,12 @@ void Usage(std::string &pname) {
 
     std::cout << std::endl;
     std::cout << TRX_YELLOW_BOLD_COLOR << "Examples: " << TRX_RESET_COLOR << std::endl;
-    std::cout << "  " << pname << "       -- default all test case and measure " << TRX_DEFAULT_LOOP_COUNT << "times" << std::endl;
+    std::cout << "  " << pname << "       -- default all test case, measure with automatic call counts" << std::endl;
     std::cout << "  " << pname << " -l    -- display test case list" << std::endl;
     std::cout << "  " << pname << " -h    -- display help" << std::endl;
-    std::cout << "  " << pname << " -t=30 -- all test case and measure 30 times" << std::endl;
+    std::cout << "  " << pname << " -t=30 -- all test case, each measurement exactly 30 calls" << std::endl;
     std::cout << "  " << pname << " -s    -- all test case and no stop" << std::endl;
-    std::cout << "  " << pname << " -d    -- display time average, min, max" << std::endl;
+    std::cout << "  " << pname << " -d    -- display median, error, fastest and slowest epoch" << std::endl;
     std::cout << "  " << pname << " -b    -- only basic test run" << std::endl;
     std::cout << "  " << pname << " -m    -- only measure test run" << std::endl;
 }
@@ -2288,6 +2534,7 @@ int main(int argc, char* argv[]) {
     std::string pname = "";
     std::string command = "";
     std::string junitPath = "";
+    std::string benchPath = "";
 
 #ifdef DEBUG_LOG
     std::cout << argv[0] << std::endl;
@@ -2316,6 +2563,14 @@ int main(int argc, char* argv[]) {
             return 1;
         }
 
+        if (arg.compare(0, 15, "--report-bench=") == 0) {
+            benchPath = arg.substr(15);
+            if (benchPath.empty()) {
+                ArgumentError(arg + ": needs a path, e.g. --report-bench=bench.tsv");
+                return 1;
+            }
+            continue;
+        }
         if (arg.compare(0, 15, "--report-junit=") == 0) {
             junitPath = arg.substr(15);
             if (junitPath.empty()) {
@@ -2396,6 +2651,7 @@ int main(int argc, char* argv[]) {
                     return 1;
                 }
                 loop = (unsigned)parsed;
+                TEST::setTimesExplicit(true);
                 continue;
             }
         }
@@ -2443,6 +2699,13 @@ int main(int argc, char* argv[]) {
             // A report that silently failed to write is worse than none: CI
             // would show no failures because it found no file to read.
             ArgumentError("could not write JUnit report to '" + junitPath + "'");
+            return 1;
+        }
+    }
+
+    if (!benchPath.empty()) {
+        if (!bench::Records::writeTsv(benchPath)) {
+            ArgumentError("could not write bench report to '" + benchPath + "'");
             return 1;
         }
     }

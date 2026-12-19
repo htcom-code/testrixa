@@ -14,7 +14,8 @@ add_executable(testrixa_tests
     testFixture.cpp
     testStress.cpp
     testThread.cpp
-    testMock.cpp)
+    testMock.cpp
+    testBench.cpp)
 
 find_package(Threads REQUIRED)
 target_link_libraries(testrixa_tests PRIVATE testrixa::testrixa Threads::Threads)

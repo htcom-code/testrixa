@@ -43,8 +43,8 @@ of it is rarely worse than selecting part of it.
 | | |
 |---|---|
 | `-s` / `--no_stop` | Do not stop a test case at its first failure. Use this when you want the full list of what is broken. |
-| `-t=N` / `--times=N` | Measure loop count (default 100, range 1–999999). |
-| `-d` / `--detail` | Add min and max to the measure table, not just the average. |
+| `-t=N` / `--times=N` | Make every measurement exactly N calls (range 1–999999). Without it the count is automatic — see [Benchmarks](03-writing-tests.md#benchmarks). |
+| `-d` / `--detail` | Add the fastest and slowest epoch to the measure table. |
 
 ## Output
 
@@ -151,6 +151,16 @@ all read this format directly.
 Combine it with phase selection so the report covers the phases you care about
 — a report from a plain run contains no memory or stress results, because those
 phases did not run.
+
+Measure results go to a separate file, because JUnit has no place for a
+number:
+
+```sh
+./testAll.out --only=measure --report-bench=bench.tsv
+```
+
+One row per measurement with the median in ns and the error in percent; the
+column list is in [Benchmarks](03-writing-tests.md#benchmarks).
 
 **Failing to write the file is an error, not a warning.** A missing report reads
 to CI as "nothing failed", and a silent false pass is the outcome worth
